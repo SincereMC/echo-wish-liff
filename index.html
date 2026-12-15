@@ -82,7 +82,7 @@ async function start() {
     sel.onchange = refresh; $('save').onclick = save;
     document.querySelectorAll('input[name=wish]').forEach(function (r) { r.onchange = syncClinic; });
     syncClinic(); await refresh();
-  } catch (e) { $('who').textContent = errText(e); $('who').className = 'err'; }
+  } catch (e) { $('who').textContent = errText(e) + ' [' + String((e && e.message) || e) + ']'; $('who').className = 'err'; }
 }
 function wishValue() { return document.querySelector('input[name=wish]:checked').value; }
 function syncClinic() { $('clinicBox').style.display = wishValue() === 'work' ? '' : 'none'; }
