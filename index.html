@@ -100,7 +100,7 @@ async function refresh() {
       tr.querySelector('button').onclick = function () { del(it.date); };
       tb.appendChild(tr);
     });
-  } catch (e) { say(errText(e), false); }
+  } catch (e) { say(errText(e) + ' [' + String((e && e.message) || e) + ']', false); }
 }
 async function save() {
   var date = $('date').value;
@@ -109,10 +109,10 @@ async function save() {
   try {
     await call('save', { entry: { date: date, wish: wishValue(), slot: $('slot').value, clinic: $('clinic').value, memo: $('memo').value } });
     say('保存しました。', true); await refresh();
-  } catch (e) { say(errText(e), false); }
+  } catch (e) { say(errText(e) + ' [' + String((e && e.message) || e) + ']', false); }
 }
 async function del(date) {
-  try { await call('delete', { date: date }); say('削除しました。', true); await refresh(); } catch (e) { say(errText(e), false); }
+  try { await call('delete', { date: date }); say('削除しました。', true); await refresh(); } catch (e) { say(errText(e) + ' [' + String((e && e.message) || e) + ']', false); }
 }
 start();
 </script>
