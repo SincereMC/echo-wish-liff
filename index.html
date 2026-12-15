@@ -41,6 +41,8 @@
   <button id="save">この日の希望を保存</button>
   <div id="msg" class="msg"></div>
   <table id="list"><thead><tr><th>日付</th><th>内容</th><th></th></tr></thead><tbody></tbody></table>
+  <h2 style="font-size:16px;margin:20px 0 6px">みんなの希望（見るだけ）</h2>
+  <div id="board" class="msg"></div>
 </div>
 <script>
 var WISH = { day_off: '休み', paid_leave: '有給', work: '出勤希望' };
@@ -86,7 +88,29 @@ async function start() {
 }
 function wishValue() { return document.querySelector('input[name=wish]:checked').value; }
 function syncClinic() { $('clinicBox').style.display = wishValue() === 'work' ? '' : 'none'; }
-async function refresh() {
+async function loadBoard() {
+  var month = $('month').value;
+  var box = $('board'); box.textContent = '';
+  try {
+    var r = await call('board', { month: month });
+    if (r.holidays.length) {
+      var h = document.createElement('div');
+      h.textContent = '法人休: ' + r.holidays.map(function (x) { return x.date.slice(5).replace('-', '/') + '（' + x.label + '）'; }).join('、');
+      h.style.fontWeight = 'bold'; h.style.marginBottom = '6px'; box.appendChild(h);
+    }
+    if (!r.people.length) { var n = document.createElement('div'); n.textContent = 'まだ誰の希望もありません。'; box.appendChild(n); return; }
+    r.people.forEach(function (p) {
+      var d = document.createElement('div'); d.style.margin = '6px 0';
+      var t = document.createElement('b'); t.textContent = p.name; d.appendChild(t);
+      p.items.forEach(function (it) {
+        var line = document.createElement('div');
+        line.textContent = it.date.slice(5).replace('-', '/') + ' ' + WISH[it.wish] + '（' + SLOT[it.slot] + (it.clinic ? '・' + CLINIC[it.clinic] : '') + '）' + (it.memo ? ' ' + it.memo : '');
+        d.appendChild(line);
+      });
+      box.appendChild(d);
+    });
+  } catch (e) { box.textContent = '一覧を読み込めませんでした [' + String((e && e.message) || e) + ']'; }
+}async function refresh() {
   var month = $('month').value;
   $('date').min = month + '-01'; $('date').max = month + '-31';
   try {
@@ -101,6 +125,7 @@ async function refresh() {
       tb.appendChild(tr);
     });
   } catch (e) { say(errText(e) + ' [' + String((e && e.message) || e) + ']', false); }
+  loadBoard();
 }
 async function save() {
   var date = $('date').value;
