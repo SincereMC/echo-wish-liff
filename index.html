@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></script>
+<style>
+  body { font-family: sans-serif; margin: 0; padding: 12px; color: #222; }
+  h1 { font-size: 18px; margin: 0 0 8px; }
+  label { display: block; margin: 10px 0 4px; font-size: 14px; }
+  select, input[type=date], input[type=text] { width: 100%; box-sizing: border-box; padding: 10px; font-size: 16px; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; }
+  .row label { display: inline-flex; align-items: center; gap: 4px; margin: 4px 8px 4px 0; }
+  button { padding: 12px 16px; font-size: 16px; margin-top: 12px; }
+  .msg { margin-top: 10px; font-size: 14px; }
+  .err { color: #b00020; } .ok { color: #0a7a2f; }
+  table { width: 100%; border-collapse: collapse; margin-top: 12px; font-size: 14px; }
+  td, th { border-bottom: 1px solid #ddd; padding: 6px 4px; text-align: left; }
+</style>
+</head>
+<body>
+<h1>エコー技師 シフト希望</h1>
+<div id="who">読み込み中…</div>
+<div id="app" hidden>
+  <label>月<select id="month"></select></label>
+  <div id="deadline" class="msg"></div>
+  <label>日付<input type="date" id="date"></label>
+  <label>種類</label>
+  <div class="row">
+    <label><input type="radio" name="wish" value="day_off" checked> 休み</label>
+    <label><input type="radio" name="wish" value="paid_leave"> 有給</label>
+    <label><input type="radio" name="wish" value="work"> 出勤希望</label>
+  </div>
+  <label>時間帯<select id="slot">
+    <option value="all">終日</option><option value="morning">午前</option>
+    <option value="afternoon">午後</option><option value="evening">夜</option></select></label>
+  <label id="clinicBox">勤務先（出勤希望のとき）<select id="clinic">
+    <option value="">どこでも</option><option value="kinshicho">錦糸町</option>
+    <option value="kameido">亀戸</option><option value="akihabara">秋葉原</option></select></label>
+  <label>メモ（100字まで・任意）<input type="text" id="memo" maxlength="100"></label>
+  <button id="save">この日の希望を保存</button>
+  <div id="msg" class="msg"></div>
+  <table id="list"><thead><tr><th>日付</th><th>内容</th><th></th></tr></thead><tbody></tbody></table>
+</div>
+<script>
+var WISH = { day_off: '休み', paid_leave: '有給', work: '出勤希望' };
+var SLOT = { all: '終日', morning: '午前', afternoon: '午後', evening: '夜' };
+var CLINIC = { kinshicho: '錦糸町', kameido: '亀戸', akihabara: '秋葉原' };
+var idToken = '';
+function $(id) { return document.getElementById(id); }
+// 公開ページ → GAS（データの窓口）。text/plain で送ると事前確認が要らない。GAS の URL は秘密ではない（本人確認は LINE のIDトークンで GAS 側が行う）
+var GAS_URL = 'https://script.google.com/macros/s/AKfycbxetgB-qS3O7LTzoqojhTCj8g3Urx-pXBL0EwW0gy-tiJYYh1DMDx5--qrwtQcGlptk/exec';
+var LIFF_ID = '2010763646-asY7LFoO';
+async function call(action, extra) {
+  var body = Object.assign({ idToken: idToken, action: action }, extra || {});
+  var res = await fetch(GAS_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(body) });
+  var json = await res.json();
+  if (!json || json.ok !== true) throw new Error((json && json.error) || 'bad_request');
+  return json;
+}function say(text, ok) { var m = $('msg'); m.textContent = text; m.className = 'msg ' + (ok ? 'ok' : 'err'); }
+function errText(e) {
+  var s = String((e && e.message) || e);
+  if (s.indexOf('not_linked') >= 0) return 'LINEとスタッフの結び付けがまだありません。管理者に連絡してください。';
+  if (s.indexOf('closed') >= 0) return 'この月は締切を過ぎているか、まだ受け付けていません。';
+  if (s.indexOf('unauthorized') >= 0) return 'LINEでの本人確認に失敗しました。LINEのトークから開き直してください。';
+  if (s.indexOf('memo_too_long') >= 0) return 'メモは100字までです。';
+  return '保存できませんでした。もう一度お試しください。';
+}
+async function start() {
+  try {
+    await liff.init({ liffId: LIFF_ID });
+    if (!liff.isLoggedIn()) { liff.login(); return; }
+    idToken = liff.getIDToken();
+    var me = await call('me');
+    $('who').textContent = me.name + ' さん';
+    var sel = $('month');
+    me.months.forEach(function (m) {
+      var o = document.createElement('option'); o.value = m.month; o.textContent = m.month.replace('-', '年') + '月分（締切 ' + m.deadline + '）'; sel.appendChild(o);
+    });
+    if (!me.months.length) { $('who').textContent += '：いま受け付けている月はありません'; return; }
+    $('app').hidden = false;
+    sel.onchange = refresh; $('save').onclick = save;
+    document.querySelectorAll('input[name=wish]').forEach(function (r) { r.onchange = syncClinic; });
+    syncClinic(); await refresh();
+  } catch (e) { $('who').textContent = errText(e); $('who').className = 'err'; }
+}
+function wishValue() { return document.querySelector('input[name=wish]:checked').value; }
+function syncClinic() { $('clinicBox').style.display = wishValue() === 'work' ? '' : 'none'; }
+async function refresh() {
+  var month = $('month').value;
+  $('date').min = month + '-01'; $('date').max = month + '-31';
+  try {
+    var r = await call('list', { month: month });
+    var tb = $('list').querySelector('tbody'); tb.innerHTML = '';
+    r.items.forEach(function (it) {
+      var tr = document.createElement('tr');
+      var label = WISH[it.wish] + '（' + SLOT[it.slot] + (it.clinic ? '・' + CLINIC[it.clinic] : '') + '）' + (it.memo ? ' ' + it.memo : '');
+      tr.innerHTML = '<td></td><td></td><td><button type="button">削除</button></td>';
+      tr.children[0].textContent = it.date; tr.children[1].textContent = label;
+      tr.querySelector('button').onclick = function () { del(it.date); };
+      tb.appendChild(tr);
+    });
+  } catch (e) { say(errText(e), false); }
+}
+async function save() {
+  var date = $('date').value;
+  if (!date) { say('日付を選んでください。', false); return; }
+  if (date.slice(0, 7) !== $('month').value) { say('選んだ月の日付を選んでください。', false); return; }
+  try {
+    await call('save', { entry: { date: date, wish: wishValue(), slot: $('slot').value, clinic: $('clinic').value, memo: $('memo').value } });
+    say('保存しました。', true); await refresh();
+  } catch (e) { say(errText(e), false); }
+}
+async function del(date) {
+  try { await call('delete', { date: date }); say('削除しました。', true); await refresh(); } catch (e) { say(errText(e), false); }
+}
+start();
+</script>
+</body>
+</html>
