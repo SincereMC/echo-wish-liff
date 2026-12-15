@@ -77,7 +77,7 @@ async function start() {
     $('who').textContent = me.name + ' さん';
     var sel = $('month');
     me.months.forEach(function (m) {
-      var o = document.createElement('option'); o.value = m.month; o.textContent = m.month.replace('-', '年') + '月分（締切 ' + m.deadline + '）'; sel.appendChild(o);
+      var o = document.createElement('option'); o.value = m.month; o.textContent = m.month.replace('-', '年') + '月分' + (m.deadline ? '（締切 ' + m.deadline + '）' : ''); sel.appendChild(o);
     });
     if (!me.months.length) { $('who').textContent += '：いま受け付けている月はありません'; return; }
     $('app').hidden = false;
