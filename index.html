@@ -84,7 +84,13 @@ async function start() {
     sel.onchange = refresh; $('save').onclick = save;
     document.querySelectorAll('input[name=wish]').forEach(function (r) { r.onchange = syncClinic; });
     syncClinic(); await refresh();
-  } catch (e) { $('who').textContent = errText(e) + ' [' + String((e && e.message) || e) + ']'; $('who').className = 'err'; }
+  } catch (e) {
+    $('who').textContent = errText(e) + ' [' + String((e && e.message) || e) + ']'; $('who').className = 'err';
+    // 名簿に結ぶ前の人には、結び付けに使う自分の LINE の ID を出す（本人にだけ見える・名簿の持ち主へ伝える）
+    if (String((e && e.message) || e).indexOf('not_linked') >= 0) {
+      try { var tk = liff.getDecodedIDToken(); if (tk && tk.sub) { var d = document.createElement('div'); d.className = 'msg'; d.textContent = 'あなたの LINE の ID（管理者に伝えてください）: ' + tk.sub; $('who').after(d); } } catch (e2) {}
+    }
+  }
 }
 function wishValue() { return document.querySelector('input[name=wish]:checked').value; }
 function syncClinic() { $('clinicBox').style.display = wishValue() === 'work' ? '' : 'none'; }
