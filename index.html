@@ -30,7 +30,7 @@
   .dash { color: #e57373; font-size: 11px; } .red { color: #c62828; font-size: 9px; } .sep { color: #444; font-size: 9px; }</style>
 </head>
 <body>
-<h1>エコー技師 シフト希望 <span style="font-size:10px;color:#888;font-weight:normal">v1216-1205</span></h1>
+<h1>エコー技師 シフト希望 <span style="font-size:10px;color:#888;font-weight:normal">v1216-1230</span></h1>
 <div id="who">読み込み中…</div>
 <div id="app" hidden>
   <label>月<select id="month"></select></label>
@@ -97,6 +97,9 @@ async function start() {
     myName = me.name;
     loadShifts(); // シフト表は希望の入力と別に読む（失敗しても希望の入力は使えるように待たない）
     var sel = $('month');
+    // 締切の日（GAS が返す。空なら、既定の『前の月の 10 日』）を過ぎた月は出さない。GAS の入れ替え前の古い版でも、画面は同じ決まりで動く
+    var todayIso = new Date(Date.now() + 9 * 3600 * 1000).toISOString().slice(0, 10); // 日本時間の今日
+    me.months = me.months.filter(function (m) { return todayIso <= (m.deadline || defaultDeadline(m.month)); });
     me.months.forEach(function (m) {
       var o = document.createElement('option'); o.value = m.month; o.textContent = m.month.replace('-', '年') + '月分' + (m.deadline ? '（締切 ' + m.deadline + '）' : ''); sel.appendChild(o);
     });
@@ -139,6 +142,11 @@ function dayState(rows) {
   var half = clinics.length > 0 && !!offSlots.morning !== !!offSlots.afternoon ? (offSlots.morning ? 'morning' : 'afternoon') : '';
   var off = !paid && clinics.length === 0;
   return { clinics: clinics, paid: paid, special: special, absent: off && absent, half: half, off: off, fadedPaid: paid && !!paidSlots.morning && !!paidSlots.afternoon && clinics.length === 0 };
+}
+/** 既定の締切: 前の月の 10 日（1 月分は前年 12/10） */
+function defaultDeadline(month) {
+  var y = Number(month.slice(0, 4)); var mo = Number(month.slice(5, 7));
+  return (mo === 1 ? (y - 1) + '-12' : y + '-' + ('0' + (mo - 1)).slice(-2)) + '-10';
 }
 function span(cls, text, style) { var e = document.createElement('span'); e.className = cls; e.textContent = text; if (style) e.style.cssText = style; return e; }
 function badge(c) { return span('bd', CLINIC_SHORT[c], 'background:' + CLINIC_HEX[c]); }
@@ -200,6 +208,8 @@ async function loadShifts() {
   var box = $('shiftBox'); box.textContent = '';
   try {
     var r = await call('shifts');
+    // 本人の分だけを返す版の GAS だけを使う（古い版は全員分を返すので、表を出さない）
+    if (r.ownOnly !== true) { $('shifts').hidden = false; box.textContent = 'シフト表は、準備中です（管理者が GAS を更新すると出ます）。'; return; }
     if (!r.months.length) { $('shifts').hidden = false; box.textContent = 'いま見られるシフト表はありません。'; return; }
     r.months.forEach(function (m) {
       var y = Number(m.month.slice(0, 4)); var mo = Number(m.month.slice(5, 7));
@@ -258,11 +268,6 @@ function pickDate(date) {
     var r = await call('board', { month: month });
     if (seq !== refreshSeq) return; // 読み込みをやり直した後に届いた古い答えは使わない
     holidaySet = {}; r.holidays.forEach(function (x) { holidaySet[x.date] = true; }); renderPicker();
-    if (r.holidays.length) {
-      var h = document.createElement('div');
-      h.textContent = '法人休: ' + r.holidays.map(function (x) { return x.date.slice(5).replace('-', '/') + '（' + x.label + '）'; }).join('、');
-      h.style.fontWeight = 'bold'; h.style.marginBottom = '6px'; box.appendChild(h);
-    }
     if (!r.people.length) { var n = document.createElement('div'); n.textContent = 'まだ誰の希望もありません。'; box.appendChild(n); return; }
     r.people.forEach(function (p) {
       var d = document.createElement('div'); d.style.margin = '6px 0';
