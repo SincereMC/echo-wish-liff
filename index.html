@@ -17,11 +17,21 @@
   .err { color: #b00020; } .ok { color: #0a7a2f; }
   table { width: 100%; border-collapse: collapse; margin-top: 12px; font-size: 14px; }
   td, th { border-bottom: 1px solid #ddd; padding: 6px 4px; text-align: left; }
+  .scroll { overflow-x: auto; }
+  .scroll table { width: auto; min-width: 100%; }
+  .scroll td, .scroll th { white-space: nowrap; text-align: center; padding: 4px 6px; }
+  .scroll td:first-child, .scroll th:first-child { text-align: left; }
+  .sun { color: #b00020; } .sat { color: #1565c0; }
+  .mine { background: #fff8e1; font-weight: bold; }
 </style>
 </head>
 <body>
-<h1>エコー技師 シフト希望 <span style="font-size:10px;color:#888;font-weight:normal">v1215-1927</span></h1>
+<h1>エコー技師 シフト希望 <span style="font-size:10px;color:#888;font-weight:normal">v1216-1120</span></h1>
 <div id="who">読み込み中…</div>
+<div id="shifts" hidden>
+  <h2 style="font-size:16px;margin:12px 0 6px">シフト表</h2>
+  <div id="shiftBox" class="msg"></div>
+</div>
 <div id="app" hidden>
   <label>月<select id="month"></select></label>
   <div id="deadline" class="msg"></div>
@@ -50,6 +60,7 @@ var WISH = { day_off: '休み', paid_leave: '有給', work: '出勤希望' };
 var SLOT = { all: '終日', morning: '午前', afternoon: '午後', evening: '夜' };
 var CLINIC = { kinshicho: '錦糸町', kameido: '亀戸', akihabara: '秋葉原' };
 var idToken = '';
+var myName = '';
 function $(id) { return document.getElementById(id); }
 // 公開ページ → GAS（データの窓口）。text/plain で送ると事前確認が要らない。GAS の URL は秘密ではない（本人確認は LINE のIDトークンで GAS 側が行う）
 var GAS_URL = 'https://script.google.com/macros/s/AKfycbxetgB-qS3O7LTzoqojhTCj8g3Urx-pXBL0EwW0gy-tiJYYh1DMDx5--qrwtQcGlptk/exec';
@@ -76,6 +87,8 @@ async function start() {
     idToken = liff.getIDToken();
     var me = await call('me');
     $('who').textContent = me.name + ' さん';
+    myName = me.name;
+    loadShifts(); // シフト表は希望の入力と別に読む（失敗しても希望の入力は使えるように待たない）
     var sel = $('month');
     me.months.forEach(function (m) {
       var o = document.createElement('option'); o.value = m.month; o.textContent = m.month.replace('-', '年') + '月分' + (m.deadline ? '（締切 ' + m.deadline + '）' : ''); sel.appendChild(o);
@@ -95,6 +108,60 @@ async function start() {
 }
 function wishValue() { return document.querySelector('input[name=wish]:checked').value; }
 function syncClinic() { $('clinicBox').style.display = wishValue() === 'work' ? '' : 'none'; }
+/** 1 人 1 日のマスの文字。勤務は午前・午後・終日（夜があれば足す）、休みは 休／有（片方の枠だけなら午前休など） */
+function shiftCell(rows) {
+  var parts = [];
+  var work = rows.filter(function (r) { return r.category === 'work'; });
+  if (work.length) {
+    var s = {}; work.forEach(function (r) { s[r.slot] = true; });
+    var t = s.morning && s.afternoon ? '終日' : s.morning ? '午前' : s.afternoon ? '午後' : '';
+    if (s.evening) t += (t ? '・' : '') + '夜';
+    var cl = work.map(function (r) { return r.clinic; }).filter(function (c) { return c && c !== 'kinshicho'; })[0];
+    parts.push(t + (cl ? '（' + CLINIC[cl] + '）' : ''));
+  }
+  [['day_off', '休'], ['paid_leave', '有']].forEach(function (c) {
+    var off = rows.filter(function (r) { return r.category === c[0]; });
+    if (!off.length) return;
+    var s = {}; off.forEach(function (r) { s[r.slot] = true; });
+    parts.push(s.morning && !s.afternoon ? '午前' + c[1] : s.afternoon && !s.morning ? '午後' + c[1] : c[1]);
+  });
+  return parts.join('／');
+}
+async function loadShifts() {
+  var box = $('shiftBox'); box.textContent = '';
+  try {
+    var r = await call('shifts');
+    if (!r.months.length) { $('shifts').hidden = false; box.textContent = 'いま見られるシフト表はありません。'; return; }
+    r.months.forEach(function (m) {
+      var names = []; var by = {};
+      m.items.forEach(function (it) {
+        if (names.indexOf(it.name) < 0) names.push(it.name);
+        var k = it.name + '|' + it.date; (by[k] = by[k] || []).push(it);
+      });
+      names.sort(function (a, b) { return a === myName ? -1 : b === myName ? 1 : a < b ? -1 : 1; }); // 自分を左端に
+      var y = Number(m.month.slice(0, 4)); var mo = Number(m.month.slice(5, 7));
+      var h = document.createElement('div'); h.style.cssText = 'font-weight:bold;margin:10px 0 4px';
+      h.textContent = y + '年' + mo + '月' + (m.state === 'final' ? '（確定）' : '（未確定・変わることがあります）');
+      box.appendChild(h);
+      var wrap = document.createElement('div'); wrap.className = 'scroll';
+      var tb = document.createElement('table');
+      var hr = tb.createTHead().insertRow(); hr.insertCell().textContent = '日';
+      names.forEach(function (n) { var c = hr.insertCell(); c.textContent = n; if (n === myName) c.className = 'mine'; });
+      var body = tb.createTBody();
+      var last = new Date(y, mo, 0).getDate();
+      for (var d = 1; d <= last; d++) {
+        var date = m.month + '-' + ('0' + d).slice(-2);
+        var dow = new Date(y, mo - 1, d).getDay();
+        var tr = body.insertRow();
+        var dc = tr.insertCell(); dc.textContent = mo + '/' + d + '(' + '日月火水木金土'.charAt(dow) + ')';
+        if (dow === 0) dc.className = 'sun'; else if (dow === 6) dc.className = 'sat';
+        names.forEach(function (n) { var c = tr.insertCell(); c.textContent = shiftCell(by[n + '|' + date] || []); if (n === myName) c.className = 'mine'; });
+      }
+      wrap.appendChild(tb); box.appendChild(wrap);
+    });
+    $('shifts').hidden = false;
+  } catch (e) { $('shifts').hidden = false; box.textContent = 'シフト表を読み込めませんでした [' + String((e && e.message) || e) + ']'; }
+}
 async function loadBoard() {
   var month = $('month').value;
   var box = $('board'); box.textContent = '';
