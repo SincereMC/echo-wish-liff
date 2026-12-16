@@ -30,8 +30,9 @@
   .dash { color: #e57373; font-size: 11px; } .red { color: #c62828; font-size: 9px; } .sep { color: #444; font-size: 9px; }</style>
 </head>
 <body>
-<h1>エコー技師 シフト希望 <span style="font-size:10px;color:#888;font-weight:normal">v1216-1330</span></h1>
+<h1>エコー技師 シフト希望 <span style="font-size:10px;color:#888;font-weight:normal">v1216-2130</span></h1>
 <div id="who">読み込み中…</div>
+<div class="msg" style="font-size:12px"><a href="#" id="forget">別の人として使う（この端末の記憶を消す）</a></div>
 <div id="app" hidden>
   <label>月<select id="month"></select></label>
   <div id="deadline" class="msg"></div>
@@ -87,17 +88,37 @@ function errText(e) {
   if (s.indexOf('memo_too_long') >= 0) return 'メモは100字までです。';
   return '保存できませんでした。もう一度お試しください。';
 }
+// 合鍵（GAS が渡す長く使える本人確認）を端末に覚える。LINE のIDトークンは数時間で切れるので、覚えていればLINEの再ログインなしで開く【U 2026-12-16】
+var SESS_KEY = 'echoWishSession';
+function savedSession() { try { return localStorage.getItem(SESS_KEY) || ''; } catch (e) { return ''; } }
+function saveSession(s) { try { if (s) localStorage.setItem(SESS_KEY, s); } catch (e) {} }
+function dropSession() { try { localStorage.removeItem(SESS_KEY); } catch (e) {} }
+// 端末の合鍵を消して LINE の確認からやり直す（ほかの人と端末を使うとき）。LINE 側の確認も外してから開き直す
+async function forgetMe() {
+  try { if (savedSession()) { idToken = savedSession(); await call('logout'); } } catch (e) {} // GAS 側の合鍵も取り消す（失敗しても端末の記憶は消す）
+  dropSession();
+  try { await liff.init({ liffId: LIFF_ID }); if (liff.isLoggedIn()) liff.logout(); } catch (e) {}
+  location.reload();
+}
 async function start() {
+  $('forget').onclick = function (ev) { ev.preventDefault(); forgetMe(); };
+  var saved = savedSession();
+  if (saved) idToken = saved;
+  return startMain(saved !== '');
+}
+async function startMain(haveSession) {
   try {
-    await liff.init({ liffId: LIFF_ID });
-    if (!liff.isLoggedIn()) { liff.login(); return; }
-    idToken = liff.getIDToken();
+    if (!haveSession) {
+      await liff.init({ liffId: LIFF_ID });
+      if (!liff.isLoggedIn()) { liff.login(); return; }
+      idToken = liff.getIDToken();
+    }
     // 画面を開いたときは 1 回の呼び出しで全部（名前・月・自分の希望・みんなの希望・自分のシフト）を受け取る。古い版の GAS には無いので、そのときは従来の呼び出しに戻す
     var init = null; var me;
-    try { init = await call('init'); me = init; } catch (e0) {
+    try { init = await call('init'); me = init; if (init.session) saveSession(init.session); } catch (e0) {
       var c0 = String((e0 && e0.message) || e0);
       if (c0 !== 'forbidden' && c0 !== 'unknown_action' && c0 !== 'bad_request') throw e0;
-      me = await call('me');
+      me = await call('me'); if (me.session) saveSession(me.session);
     }
     $('who').textContent = me.name + ' さん';
     myName = me.name;
@@ -115,6 +136,8 @@ async function start() {
     document.querySelectorAll('input[name=wish]').forEach(function (r) { r.onchange = syncClinic; });
     syncClinic(); await refresh(init && init.month === sel.value ? { items: init.items, board: init.board } : null);
   } catch (e) {
+    // 合鍵が使えない（期限切れ・取り消し）ときだけ、合鍵を捨てて LINE の確認からやり直す。通信の失敗などでは消さない
+    if (haveSession && String((e && e.message) || e).indexOf('unauthorized') >= 0) { dropSession(); idToken = ''; return startMain(false); }
     $('who').textContent = errText(e) + ' [' + String((e && e.message) || e) + ']'; $('who').className = 'err';
     // 名簿に結ぶ前の人には、結び付けに使う自分の LINE の ID を出す（本人にだけ見える・名簿の持ち主へ伝える）
     if (String((e && e.message) || e).indexOf('not_linked') >= 0) {
