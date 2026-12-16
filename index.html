@@ -30,7 +30,7 @@
   .dash { color: #e57373; font-size: 11px; } .red { color: #c62828; font-size: 9px; } .sep { color: #444; font-size: 9px; }</style>
 </head>
 <body>
-<h1>エコー技師 シフト希望 <span style="font-size:10px;color:#888;font-weight:normal">v1216-1230</span></h1>
+<h1>エコー技師 シフト希望 <span style="font-size:10px;color:#888;font-weight:normal">v1216-1300</span></h1>
 <div id="who">読み込み中…</div>
 <div id="app" hidden>
   <label>月<select id="month"></select></label>
@@ -92,10 +92,16 @@ async function start() {
     await liff.init({ liffId: LIFF_ID });
     if (!liff.isLoggedIn()) { liff.login(); return; }
     idToken = liff.getIDToken();
-    var me = await call('me');
+    // 画面を開いたときは 1 回の呼び出しで全部（名前・月・自分の希望・みんなの希望・自分のシフト）を受け取る。古い版の GAS には無いので、そのときは従来の呼び出しに戻す
+    var init = null; var me;
+    try { init = await call('init'); me = init; } catch (e0) {
+      var c0 = String((e0 && e0.message) || e0);
+      if (c0 !== 'forbidden' && c0 !== 'unknown_action' && c0 !== 'bad_request') throw e0;
+      me = await call('me');
+    }
     $('who').textContent = me.name + ' さん';
     myName = me.name;
-    loadShifts(); // シフト表は希望の入力と別に読む（失敗しても希望の入力は使えるように待たない）
+    if (init) renderShifts(init.shifts); else loadShifts(); // シフト表は希望の入力と別に読む（失敗しても希望の入力は使えるように待たない）
     var sel = $('month');
     // 締切の日（GAS が返す。空なら、既定の『前の月の 10 日』）を過ぎた月は出さない。GAS の入れ替え前の古い版でも、画面は同じ決まりで動く
     var todayIso = new Date(Date.now() + 9 * 3600 * 1000).toISOString().slice(0, 10); // 日本時間の今日
@@ -105,9 +111,9 @@ async function start() {
     });
     if (!me.months.length) { $('who').textContent += '：いま受け付けている月はありません'; return; }
     $('app').hidden = false;
-    sel.onchange = refresh; $('save').onclick = save;
+    sel.onchange = function () { refresh(); }; $('save').onclick = save;
     document.querySelectorAll('input[name=wish]').forEach(function (r) { r.onchange = syncClinic; });
-    syncClinic(); await refresh();
+    syncClinic(); await refresh(init && init.month === sel.value ? { items: init.items, board: init.board } : null);
   } catch (e) {
     $('who').textContent = errText(e) + ' [' + String((e && e.message) || e) + ']'; $('who').className = 'err';
     // 名簿に結ぶ前の人には、結び付けに使う自分の LINE の ID を出す（本人にだけ見える・名簿の持ち主へ伝える）
@@ -205,9 +211,11 @@ function calendarFor(m) {
   return grid;
 }
 async function loadShifts() {
+  try { renderShifts(await call('shifts')); } catch (e) { $('shifts').hidden = false; $('shiftBox').textContent = 'シフト表を読み込めませんでした [' + String((e && e.message) || e) + ']'; }
+}
+function renderShifts(r) {
   var box = $('shiftBox'); box.textContent = '';
   try {
-    var r = await call('shifts');
     // 本人の分だけを返す版の GAS だけを使う（古い版は全員分を返すので、表を出さない）
     if (r.ownOnly !== true) { $('shifts').hidden = false; box.textContent = 'シフト表は、準備中です（管理者が GAS を更新すると出ます）。'; return; }
     if (!r.months.length) { $('shifts').hidden = false; box.textContent = 'いま見られるシフト表はありません。'; return; }
@@ -261,12 +269,9 @@ function pickDate(date) {
   var r = document.querySelector('input[name=wish][value=' + (m ? m.wish : 'day_off') + ']'); if (r) r.checked = true;
   $('slot').value = m ? m.slot : 'all'; $('clinic').value = m ? (m.clinic || '') : ''; $('memo').value = m ? (m.memo || '') : '';
   syncClinic(); renderPicker();
-}async function loadBoard(seq) {
-  var month = $('month').value;
+}function renderBoard(r) {
   var box = $('board'); box.textContent = '';
   try {
-    var r = await call('board', { month: month });
-    if (seq !== refreshSeq) return; // 読み込みをやり直した後に届いた古い答えは使わない
     holidaySet = {}; r.holidays.forEach(function (x) { holidaySet[x.date] = true; }); renderPicker();
     if (!r.people.length) { var n = document.createElement('div'); n.textContent = 'まだ誰の希望もありません。'; box.appendChild(n); return; }
     r.people.forEach(function (p) {
@@ -280,12 +285,15 @@ function pickDate(date) {
       box.appendChild(d);
     });
   } catch (e) { box.textContent = '一覧を読み込めませんでした [' + String((e && e.message) || e) + ']'; }
-}async function refresh() {
+}async function refresh(pre) { // pre = 画面を開いたときに受け取った {items, board}（あれば呼び出さずに使う）
   var month = $('month').value; var seq = ++refreshSeq;
   if ($('date').value && $('date').value.slice(0, 7) !== month) $('date').value = '';
-  holidaySet = {}; mineByDate = {}; renderPicker();
+  if (!pre) { holidaySet = {}; mineByDate = {}; renderPicker(); }
+  // 自分の希望とみんなの希望は、同時に取りに行く（順番に待たない）
+  var listP = pre ? Promise.resolve({ items: pre.items }) : call('list', { month: month });
+  var boardP = pre ? Promise.resolve(pre.board) : call('board', { month: month });
   try {
-    var r = await call('list', { month: month });
+    var r = await listP;
     if (seq !== refreshSeq) return; // 読み込みをやり直した後に届いた古い答えは使わない
     mineByDate = {}; r.items.forEach(function (it) { mineByDate[it.date] = it; }); renderPicker();
     var tb = $('list').querySelector('tbody'); tb.innerHTML = '';
@@ -298,9 +306,12 @@ function pickDate(date) {
       tb.appendChild(tr);
     });
   } catch (e) { say(errText(e) + ' [' + String((e && e.message) || e) + ']', false); }
-  loadBoard(seq);
-}
-async function save() {
+  try {
+    var b = await boardP;
+    if (seq !== refreshSeq) return;
+    renderBoard(b);
+  } catch (e) { if (seq === refreshSeq) $('board').textContent = '一覧を読み込めませんでした [' + String((e && e.message) || e) + ']'; }
+}async function save() {
   var date = $('date').value;
   if (!date) { say('日付を選んでください。', false); return; }
   if (date.slice(0, 7) !== $('month').value) { say('選んだ月の日付を選んでください。', false); return; }
