@@ -18,15 +18,18 @@
   table { width: 100%; border-collapse: collapse; margin-top: 12px; font-size: 14px; }
   td, th { border-bottom: 1px solid #ddd; padding: 6px 4px; text-align: left; }
   .scroll { overflow-x: auto; }
-  .scroll table { width: auto; min-width: 100%; }
-  .scroll td, .scroll th { white-space: nowrap; text-align: center; padding: 4px 6px; }
-  .scroll td:first-child, .scroll th:first-child { text-align: left; }
-  .sun { color: #b00020; } .sat { color: #1565c0; }
-  .mine { background: #fff8e1; font-weight: bold; }
-</style>
+  .cal { display: grid; grid-template-columns: repeat(7, minmax(104px, 1fr)); min-width: 730px; font-size: 11px; }
+  .chead { color: #fff; text-align: center; padding: 2px 0; border: 0.5px solid #b0bec5; font-size: 12px; }
+  .cday { border: 0.75px solid #90a4ae; min-width: 0; }
+  .dhead { text-align: center; font-size: 12px; padding: 1px 0; border-bottom: 0.5px solid #eceff1; }
+  .ppl { display: flex; flex-wrap: wrap; }
+  .pbox { width: 50%; box-sizing: border-box; border: 0.5px solid #78909c; padding: 1px 2px; min-height: 18px; display: flex; align-items: center; flex-wrap: wrap; white-space: nowrap; line-height: 1.2; }
+  .pname { margin-right: 1px; font-size: 10px; color: #263238; } .pname.me { font-weight: bold; text-decoration: underline; }
+  .bd { color: #333; border-radius: 2px; padding: 0 1px; margin-right: 1px; font-size: 9px; }
+  .dash { color: #e57373; } .red { color: #c62828; font-size: 10px; } .sep { color: #444; margin: 0 1px; }</style>
 </head>
 <body>
-<h1>エコー技師 シフト希望 <span style="font-size:10px;color:#888;font-weight:normal">v1216-1120</span></h1>
+<h1>エコー技師 シフト希望 <span style="font-size:10px;color:#888;font-weight:normal">v1216-1135</span></h1>
 <div id="who">読み込み中…</div>
 <div id="shifts" hidden>
   <h2 style="font-size:16px;margin:12px 0 6px">シフト表</h2>
@@ -108,24 +111,92 @@ async function start() {
 }
 function wishValue() { return document.querySelector('input[name=wish]:checked').value; }
 function syncClinic() { $('clinicBox').style.display = wishValue() === 'work' ? '' : 'none'; }
-/** 1 人 1 日のマスの文字。勤務は午前・午後・終日（夜があれば足す）、休みは 休／有（片方の枠だけなら午前休など） */
-function shiftCell(rows) {
-  var parts = [];
-  var work = rows.filter(function (r) { return r.category === 'work'; });
-  if (work.length) {
-    var s = {}; work.forEach(function (r) { s[r.slot] = true; });
-    var t = s.morning && s.afternoon ? '終日' : s.morning ? '午前' : s.afternoon ? '午後' : '';
-    if (s.evening) t += (t ? '・' : '') + '夜';
-    var cl = work.map(function (r) { return r.clinic; }).filter(function (c) { return c && c !== 'kinshicho'; })[0];
-    parts.push(t + (cl ? '（' + CLINIC[cl] + '）' : ''));
-  }
-  [['day_off', '休'], ['paid_leave', '有']].forEach(function (c) {
-    var off = rows.filter(function (r) { return r.category === c[0]; });
-    if (!off.length) return;
-    var s = {}; off.forEach(function (r) { s[r.slot] = true; });
-    parts.push(s.morning && !s.afternoon ? '午前' + c[1] : s.afternoon && !s.morning ? '午後' + c[1] : c[1]);
+// ---- シフト表（カレンダー型）。確定 PDF・画面と同じ形: 日曜始まりの 7 列・日ごとのマスに人を 2 列で並べる（src/lib/shift-pdf-calendar.tsx の matrix）
+var DISPLAY_ORDER = ['福崎', '酒井', '手塚', '斉藤', '片岡']; // src/lib/echo-technician-order.ts と同じ並び（左から右・上から下）。並びに無い人は最後
+var CLINIC_HEX = { kinshicho: '#bef264', kameido: '#7dd3fc', akihabara: '#fdba74' };
+var CLINIC_SHORT = { kinshicho: '錦', kameido: '亀', akihabara: '秋' };
+var NUM_COLOR = ['#b71c1c', '#14232b', '#14232b', '#14232b', '#14232b', '#14232b', '#0d47a1'];
+var HEAD_BG = ['#C06070', '#546E7A', '#546E7A', '#546E7A', '#546E7A', '#546E7A', '#5C84B8'];
+var DOW = '日月火水木金土';
+var SLOT_ORDER = { morning: 0, afternoon: 1, evening: 2 };
+function slotRank(s) { return s in SLOT_ORDER ? SLOT_ORDER[s] : 9; } // 午前 = 0 を「無い」と読まない
+function nameRank(n) {
+  var s = String(n).replace(/\s+/g, '').replace(/[齊齋斎]/g, '斉');
+  for (var i = 0; i < DISPLAY_ORDER.length; i++) if (s.indexOf(DISPLAY_ORDER[i]) === 0) return i;
+  return DISPLAY_ORDER.length;
+}
+function surname(n) { return String(n).split(/[\s\u3000]+/)[0] || String(n); }
+/** その人のその日の中身（PDF の summarizeDay と同じ読み方）。休み・有給・欠勤・半休・勤務の院 */
+function dayState(rows) {
+  var ordered = rows.slice().sort(function (a, b) { return slotRank(a.slot) - slotRank(b.slot); });
+  var clinics = []; var offSlots = {}; var paid = false; var special = ''; var absent = false; var paidSlots = {};
+  ordered.forEach(function (r) {
+    if (r.category === 'day_off' || r.category === 'absence') { offSlots[r.slot] = true; if (r.category === 'absence') absent = true; return; }
+    if (r.category === 'paid_leave' || r.category === 'bereavement' || r.category === 'class5') {
+      paid = true; paidSlots[r.slot] = true;
+      if (r.category === 'bereavement') special = '忌'; else if (r.category === 'class5') special = '5類';
+      return;
+    }
+    if (r.category === 'work' && r.clinic && clinics.indexOf(r.clinic) < 0) clinics.push(r.clinic);
   });
-  return parts.join('／');
+  var half = clinics.length > 0 && !!offSlots.morning !== !!offSlots.afternoon ? (offSlots.morning ? 'morning' : 'afternoon') : '';
+  var off = !paid && clinics.length === 0;
+  return { clinics: clinics, paid: paid, special: special, absent: off && absent, half: half, off: off, fadedPaid: paid && !!paidSlots.morning && !!paidSlots.afternoon && clinics.length === 0 };
+}
+function span(cls, text, style) { var e = document.createElement('span'); e.className = cls; e.textContent = text; if (style) e.style.cssText = style; return e; }
+function badge(c) { return span('bd', CLINIC_SHORT[c], 'background:' + CLINIC_HEX[c]); }
+function personBox(name, rows, mode) { // mode: open | closed | pad
+  var st = dayState(rows);
+  var box = document.createElement('div'); box.className = 'pbox';
+  var fade = mode === 'open' && (st.off || st.fadedPaid);
+  if (fade) box.style.background = '#e4e8eb';
+  var nm = span('pname' + (surname(name) === surname(myName) ? ' me' : ''), surname(name), mode === 'pad' ? 'color:#6b7a84' : fade ? 'color:#b0bac0' : '');
+  box.appendChild(nm);
+  if (st.off) { box.appendChild(span(st.absent ? 'red' : 'dash', st.absent ? '欠勤' : '－', mode === 'closed' ? 'color:#c62828' : '')); return box; }
+  if (st.paid) box.appendChild(span('red', st.special || '有給'));
+  if (st.half) {
+    ['morning', 'afternoon'].forEach(function (s, i) {
+      if (i) box.appendChild(span('sep', '／'));
+      box.appendChild(st.half === s ? span('dash', '－') : badge(st.clinics[0]));
+    });
+  } else st.clinics.forEach(function (c, i) { if (i) box.appendChild(span('sep', '／')); box.appendChild(badge(c)); });
+  return box;
+}
+function calendarFor(m, names) {
+  var by = {}; var closed = {};
+  m.items.forEach(function (it) {
+    if (it.category === 'closed') { closed[it.date] = true; return; }
+    var k = it.name + '|' + it.date; (by[k] = by[k] || []).push(it);
+  });
+  var y = Number(m.month.slice(0, 4)); var mo = Number(m.month.slice(5, 7));
+  var firstDow = new Date(y, mo - 1, 1).getDay(); var days = new Date(y, mo, 0).getDate();
+  var prevLast = new Date(y, mo - 1, 0); // 前月の最終日
+  var grid = document.createElement('div'); grid.className = 'cal';
+  for (var w = 0; w < 7; w++) { var h = document.createElement('div'); h.className = 'chead'; h.style.background = HEAD_BG[w]; h.textContent = DOW.charAt(w); grid.appendChild(h); }
+  var total = Math.ceil((firstDow + days) / 7) * 7;
+  for (var ci = 0; ci < total; ci++) {
+    var dayNum = ci - firstDow + 1; var dow = ci % 7;
+    var cell = document.createElement('div'); cell.className = 'cday';
+    if (dayNum > days) { cell.style.background = '#fafafa'; grid.appendChild(cell); continue; }
+    var mode = 'open'; var date; var num;
+    if (dayNum < 1) {
+      mode = 'pad'; num = prevLast.getDate() + dayNum;
+      var pm = new Date(y, mo - 2, 1); date = pm.getFullYear() + '-' + ('0' + (pm.getMonth() + 1)).slice(-2) + '-' + ('0' + num).slice(-2);
+    } else {
+      num = dayNum; date = m.month + '-' + ('0' + dayNum).slice(-2);
+      if (closed[date]) mode = 'closed';
+    }
+    cell.style.background = mode === 'closed' ? '#a9b4bb' : mode === 'pad' ? '#c4ccd1' : '#fff';
+    var hd = document.createElement('div'); hd.className = 'dhead';
+    hd.style.background = mode === 'closed' ? '#8696a0' : mode === 'pad' ? '#aab4bb' : '#eef2f4';
+    hd.style.color = mode === 'open' ? NUM_COLOR[dow] : '#14232b';
+    hd.textContent = num + DOW.charAt(dow) + (mode === 'closed' ? ' 休' : '');
+    cell.appendChild(hd);
+    var ppl = document.createElement('div'); ppl.className = 'ppl';
+    names.forEach(function (n) { ppl.appendChild(personBox(n, by[n + '|' + date] || [], mode)); });
+    cell.appendChild(ppl); grid.appendChild(cell);
+  }
+  return grid;
 }
 async function loadShifts() {
   var box = $('shiftBox'); box.textContent = '';
@@ -133,36 +204,21 @@ async function loadShifts() {
     var r = await call('shifts');
     if (!r.months.length) { $('shifts').hidden = false; box.textContent = 'いま見られるシフト表はありません。'; return; }
     r.months.forEach(function (m) {
-      var names = []; var by = {};
-      m.items.forEach(function (it) {
-        if (names.indexOf(it.name) < 0) names.push(it.name);
-        var k = it.name + '|' + it.date; (by[k] = by[k] || []).push(it);
-      });
-      names.sort(function (a, b) { return a === myName ? -1 : b === myName ? 1 : a < b ? -1 : 1; }); // 自分を左端に
+      var names = [];
+      m.items.forEach(function (it) { if (it.category !== 'closed' && names.indexOf(it.name) < 0) names.push(it.name); });
+      names = names.map(function (n, i) { return { n: n, i: i, r: nameRank(n) }; }).sort(function (a, b) { return a.r - b.r || a.i - b.i; }).map(function (x) { return x.n; });
       var y = Number(m.month.slice(0, 4)); var mo = Number(m.month.slice(5, 7));
       var h = document.createElement('div'); h.style.cssText = 'font-weight:bold;margin:10px 0 4px';
       h.textContent = y + '年' + mo + '月' + (m.state === 'final' ? '（確定）' : '（未確定・変わることがあります）');
       box.appendChild(h);
-      var wrap = document.createElement('div'); wrap.className = 'scroll';
-      var tb = document.createElement('table');
-      var hr = tb.createTHead().insertRow(); hr.insertCell().textContent = '日';
-      names.forEach(function (n) { var c = hr.insertCell(); c.textContent = n; if (n === myName) c.className = 'mine'; });
-      var body = tb.createTBody();
-      var last = new Date(y, mo, 0).getDate();
-      for (var d = 1; d <= last; d++) {
-        var date = m.month + '-' + ('0' + d).slice(-2);
-        var dow = new Date(y, mo - 1, d).getDay();
-        var tr = body.insertRow();
-        var dc = tr.insertCell(); dc.textContent = mo + '/' + d + '(' + '日月火水木金土'.charAt(dow) + ')';
-        if (dow === 0) dc.className = 'sun'; else if (dow === 6) dc.className = 'sat';
-        names.forEach(function (n) { var c = tr.insertCell(); c.textContent = shiftCell(by[n + '|' + date] || []); if (n === myName) c.className = 'mine'; });
-      }
-      wrap.appendChild(tb); box.appendChild(wrap);
+      var wrap = document.createElement('div'); wrap.className = 'scroll'; wrap.appendChild(calendarFor(m, names)); box.appendChild(wrap);
+      var lg = document.createElement('div'); lg.style.cssText = 'font-size:11px;color:#666;margin-top:3px';
+      lg.textContent = '錦=錦糸町・亀=亀戸・秋=秋葉原・－=休み・濃いグレー=休業日・薄い灰の人=休み／有給の日';
+      box.appendChild(lg);
     });
     $('shifts').hidden = false;
   } catch (e) { $('shifts').hidden = false; box.textContent = 'シフト表を読み込めませんでした [' + String((e && e.message) || e) + ']'; }
-}
-async function loadBoard() {
+}async function loadBoard() {
   var month = $('month').value;
   var box = $('board'); box.textContent = '';
   try {
